@@ -1,3 +1,8 @@
+---
+layout: default
+title: User Guide
+---
+
 # User Guide
 
 Welcome to the comprehensive user guide for Argus GUI. This guide covers all aspects of using the software for 3D camera calibration and reconstruction.
@@ -107,7 +112,7 @@ With any video window active, you can open the options dialog by typing `o` . Th
 
 ## Sync
 
-Before analyzing videos in **Clicker**, you need to determine the synchronization offsets between cameras. The **Sync** module provides tools to synchronize multiple video files based on their audio tracks. We suggest repeated loud sounds delivered directly to each camera. See [the paper](/docs/citation.md) for some details on how to synchronize cameras using sound. 
+Before analyzing videos in **Clicker**, you need to determine the synchronization offsets between cameras. The **Sync** module provides tools to synchronize multiple video files based on their audio tracks. We suggest repeated loud sounds delivered directly to each camera. See [the paper](citation.html) for some details on how to synchronize cameras using sound. 
 
 ![Sync Tab](images/sync_img.png)
 
@@ -130,8 +135,8 @@ Camera extrinsics (location and orientation relative to a common coordinate syst
 ![Wand Tab](images/wand_img.png)
 
 1. **Select paired points file**: This should be a `-xypts.csv` file saved from **Clicker** containing two tracks that mark two points a constant distance apart. The distance between these two points will be used to determine the scale of the 3D reconstruction.
-2. **Select unpaired points file**: This should be a `-xypts.csv` file saved from **Clicker**. These can be static objects in the background, or moving subjects as long as the same actual object is accurately tracked in multiple cameras in the same time-synced frames. The more of the filming volume covered by unpaired points, the better the camera extrinsics will be estimated. These should all be in a single clicker track. 
-3. **Select reference points file**: This should be a `-xypts.csv` file saved from **Clicker** containing a single track that marks 1-4 points in all cameras. This will be used to determine the origin and orientation of the coordinate system for the 3D reconstruction: 1 point will set the origin, 2 points will set the z-axis (plumb line), 3 points will set a horizontal plane with the z-axis calculated, and 4 points will set the origin, x, y, and z axes with the right-hand rule. You can also track a free-falling object in the filming volume, such as a ball, and select "Gravity" as the point type to calculate the z-axis. 
+2. **Select unpaired points file**: This should be a `-xypts.csv` file saved from **Clicker**. These can be static objects in the background, or moving subjects as long as the same actual object is accurately tracked in multiple cameras in the same time-synced frames. The more of the filming volume covered by unpaired points, the better the camera extrinsics will be estimated. This file may contain a single clicker track digitized across many frames, or multiple tracks (multiple points), each adding another 2*(number of cameras) columns. 
+3. **Select reference points file**: This should be a `-xypts.csv` file saved from **Clicker**. This will be used to determine the origin and orientation of the coordinate system for the 3D reconstruction: 1 point will set the origin, 2 points will set the z-axis (plumb line), 3 points will set a horizontal plane with the z-axis calculated, and 4 points will set the origin, x, y, and z axes with the right-hand rule. For `Axis` and `Plane` reference types, you can provide these points either as a single track that marks each point in order down the rows (legacy), or as multiple tracks with one reference point per track, marked in the same order (track 1 = origin, track 2 = next axis point, etc.) in a common frame across all cameras. You can also track a free-falling object in the filming volume, such as a ball, and select "Gravity" as the point type to calculate the z-axis; a Gravity reference must always be a single track.
 4. **Select camera profile**: This should be a camera profile file that contains the camera intrinsics for your specific camera. You can use one of the included profiles or build your own using **Patterns** and **Calibrate**.
 5. **Wand Length**: Enter the length of the wand. The units used here will set the units for the 3D reconstruction.
 6. **Reference Point Type**: Select the type of reference points you are using. This will determine how the coordinate system is set up. Options for static objects include `Axis` (1, 2, or 4 points), or `Plane` (3 points). If you are using a free-falling object, select `Gravity`.
@@ -328,11 +333,11 @@ We have found that the best results for 3D reconstruction are achieved by using 
     + Save the tracked points (`s`) as a `-xypts.csv` file, which will be used later. Save it in the same directory as the video files, and use a prefix name like `wandpts`, which will save the file as `wandpts-xypts.csv`.
     + Close the video windows, but do not close the **Clicker** module. You will need it again later to track unpaired points.
 3. **Track unpaired points**: Click **Go** to reload the video windows, but do not load the wand data. 
-      + This will recreate your video windows, but now with only "Track 1". Unpaired points files should only have one track, so do not add a new track.
+      + This will recreate your video windows, but now with only "Track 1". Unpaired points files may use a single track digitized across many frames, or multiple tracks (multiple points) marked in any number of frames — add a new track in Clicker if you want to mark more than one point.
       + Use the options dialog to turn off auto frame advance and make sure cameras are synchronized.
       + Track any static objects in the background or slowly moving subjects that are visible in all cameras. 
       + You can use slowly moving wand ends as unpaired points to add calibration points to parts of the volume that are not covered by the paired points. 
-      + Since this is all the same track, mark an single object in all cameras, then advance a frame (`f`) and mark the next object in all cameras, and so on.
+      + If using a single track, mark one object in all cameras, then advance a frame (`f`) and mark the next object in all cameras, and so on. If using multiple tracks, mark each point with its own track in all cameras for the same frame.
       + Save the tracked points as a `-xypts.csv` file, which will be used later. Save it in the same directory as the video files, and use a prefix name like `unpairedpts`, which will save the file as `unpairedpts-xypts.csv`.
 4. **Run the wand calibration**: Open the [**Wand**](#wand) module and load the paired and unpaired points files created in the previous steps. 
    + Select the camera profile file you created earlier (either from **Calibrate** or the dummy file if you are shooting in linear mode).
@@ -408,15 +413,15 @@ Because a lot of files are created during the reconstruction process, it is impo
    + Save the tracked points (`s`) as a `-xypts.csv` file, which will be used later. Save it in the same directory as the video files, and use a prefix name like `wandpts`, which will save the file as `wandpts-xypts.csv`.
    + Close the video windows, but do not close the **Clicker** module. You will need it again later to track unpaired points.
 4. **Track unpaired points**: Click **Go** to reload the video windows, but do not load the wand data.
-   + This will recreate your video windows, but now with only "Track 1". Unpaired points files should only have one track, so do not add a new track.
+   + This will recreate your video windows, but now with only "Track 1". Unpaired points files may use a single track digitized across many frames, or multiple tracks (multiple points) marked in any number of frames — add a new track in Clicker if you want to mark more than one point.
    + Use the options dialog to turn off auto frame advance and make sure cameras are synchronized.
    + Track any static objects in the background or slowly moving subjects that are visible in all cameras.
    + You can use slowly moving wand ends as unpaired points to add calibration points to parts of the volume that are not covered by the paired points.
-   + Since this is all the same track, mark an single object in all cameras, then advance a frame (`f`) and mark the next object in all cameras, and so on.
+   + If using a single track, mark one object in all cameras, then advance a frame (`f`) and mark the next object in all cameras, and so on. If using multiple tracks, mark each point with its own track in all cameras for the same frame.
    + Save the tracked points as a `-xypts.csv` file, which will be used later. Save it in the same directory as the video files, and use a prefix name like `unpairedpts`, which will save the file as `unpairedpts-xypts.csv`.
 5. **Track a reference object**:  NOTE that Argus uses a vertical z-axis with right-hand rule.
    + Open the videos containing the reference object in a new **Clicker** instance.
-   + All reference points should be tracked in "Track 1" in all cameras, ensuring the same absolute point is marked in the same frame in all cameras.
+   + All reference points may be tracked in "Track 1" in all cameras, ensuring the same absolute point is marked in the same frame in all cameras. Alternatively, for `Axis` and `Plane` reference types, you may instead mark each reference point in its own track (add a new track in **Clicker** for each point), with each track's point marked in a common frame across all cameras. Track order must match the role order described below (origin, then axis points; or plane points in order). `Gravity` reference points must always use a single track.
    + For a 1 point object, the point will represent the origin of the 3D reconstruction, with the orientation of the xyz axes determined by the orientation of the first cameras.
    + For a 2 point object, the first point will represent the origin of the 3D reconstruction, and the second point will represent the z-axis (vertical). The x-axis and y-axis will be determined by the orientation of the first camera.
    + For a 3 point object, the 3 point should form a right angle: the first point will represent the origin of the 3D reconstruction, the second point is the positive x axis, and the third point is the positive y axis. The z-axis is determined as the cross product. 

@@ -84,6 +84,8 @@ from scipy.sparse import csc_matrix, lil_matrix
 import time
 import numpy as np
 import copy
+import re
+import glob
 import threading
 
 from PySide6 import QtWidgets, QtCore
@@ -367,7 +369,14 @@ class OptionsPopupWindow(QtWidgets.QDialog):
 
         self.dlc_button = QtWidgets.QPushButton("Load DeepLabCut Data")
         self.dlc_button.clicked.connect(self.load_dlc_data)
-        
+
+        self.dlc_corrections_button = QtWidgets.QPushButton("Save manual corrections only")
+        self.dlc_corrections_button.setToolTip(
+            "Save only the points you changed by hand, without the DeepLabCut output. "
+            "DLCbatch.py substitutes them for the model's output at those frames, so "
+            "they survive re-analysing the videos with a refined model.")
+        self.dlc_corrections_button.clicked.connect(self.save_manual_corrections)
+
         # DeepLabCut likelihood threshold input
         global dlc_likelihood_threshold
         self.dlc_likelihood_label = QtWidgets.QLabel("Likelihood threshold:")
@@ -440,15 +449,16 @@ class OptionsPopupWindow(QtWidgets.QDialog):
         layout.addWidget(self.dlc_likelihood_label, 19, 0)
         layout.addWidget(self.dlc_likelihood_input, 19, 1)
         layout.addWidget(self.dlc_button, 20, 0, 1, 3)
+        layout.addWidget(self.dlc_corrections_button, 21, 0, 1, 3)
 
         divider4 = QtWidgets.QFrame()
         divider4.setFrameShape(QtWidgets.QFrame.HLine)
         divider4.setFrameShadow(QtWidgets.QFrame.Sunken)
         exportlabel = QtWidgets.QLabel("Video Export")
-        layout.addWidget(divider4, 21, 0, 1, 3)
-        layout.addWidget(exportlabel, 22, 0, 1, 3)
-        layout.addWidget(self.save_labeled_button, 23, 0, 1, 3)
-        layout.addWidget(self.okbutton, 24, 2)
+        layout.addWidget(divider4, 22, 0, 1, 3)
+        layout.addWidget(exportlabel, 23, 0, 1, 3)
+        layout.addWidget(self.save_labeled_button, 24, 0, 1, 3)
+        layout.addWidget(self.okbutton, 25, 2)
 
     def accept(self):
         """Override accept to save the likelihood threshold value and re-filter DLC data if needed"""
@@ -463,87 +473,68 @@ class OptionsPopupWindow(QtWidgets.QDialog):
         
         # Re-filter DLC data if threshold changed and we have DLC data loaded
         if threshold_changed and data_loaded_from_dlc and dlc_h5_file_paths:
+            if dlc_baseline is None:
+                # Without a baseline there is no way to tell these points from
+                # model output, so re-filtering could only discard them.
+                QtWidgets.QMessageBox.warning(None, "Cannot re-filter",
+                    "These points came from a file rather than from the "
+                    "DeepLabCut H5 files, so there is no record of what the "
+                    "model produced and the threshold cannot be re-applied "
+                    "without throwing your points away.\n\n"
+                    "The threshold is set for the next DeepLabCut load.")
+                super().accept()
+                return
             try:
                 import pyglet
-                
-                # Store manually edited points before re-filtering
-                manual_edits = {}
-                for window in pyglet.app.windows:
-                    if isinstance(window, ClickerWindow):
-                        manual_edits[window.actual_camera_number] = {}
-                        for track_name, track_data in window.points.items():
-                            # Store all current points (both DLC and manual)
-                            manual_edits[window.actual_camera_number][track_name] = track_data.copy()
-                
-                # Re-load DLC data with new threshold
+
+                # Which points are the user's own is a question the baseline
+                # answers, so ask it before load_dlc replaces the baseline, then
+                # lay the same corrections back over the reloaded data.
+                #
+                # Comparing point sets before and after the reload cannot answer
+                # it: the pre-reload set is gone by then, so both sides of the
+                # comparison end up being the new data and the threshold change
+                # has no visible effect in either direction - while the baseline
+                # moves, leaving the difference to be saved as the user's work.
+                clicker_windows = [w for w in pyglet.app.windows
+                                   if isinstance(w, ClickerWindow)]
+                clicker_windows.sort(key=lambda w: w.actual_camera_number)
+
+                pending = {}
+                for window in clicker_windows:
+                    records = window.collect_manual_corrections()
+                    if records:
+                        # Resolve track names now, while dlc_individuals still
+                        # describes the data these records came from.
+                        pending[window.original_index] = [
+                            (frame, join_dlc_track_name(individual, bodypart), x, y)
+                            for frame, individual, bodypart, x, y in records
+                        ]
+
+                # Re-load DLC data with new threshold. This resets dlc_baseline
+                # to the model's output at that threshold, which is what the
+                # corrections must continue to be measured against.
                 load_dlc(dlc_h5_file_paths, like=dlc_likelihood_threshold)
-                
-                # Update all video windows with the newly filtered data while preserving manual edits
-                for window in pyglet.app.windows:
-                    if isinstance(window, ClickerWindow):
-                        # Load new DLC data first
-                        window.update_tracks()  # Create track keys
-                        window.load_points()    # Load newly filtered data from load_data_global
-                        
-                        # Restore manual edits by overlaying them on top of DLC data
-                        if window.actual_camera_number in manual_edits:
-                            for track_name, manual_track_data in manual_edits[window.actual_camera_number].items():
-                                if track_name in window.points:
-                                    # Get the newly filtered DLC data for comparison
-                                    new_dlc_data = window.points[track_name].copy()
-                                    
-                                    # Find all points that exist in the manual edits (current state before re-filtering)
-                                    manual_nonzeros = set(manual_track_data.nonzero()[0])
-                                    new_dlc_nonzeros = set(new_dlc_data.nonzero()[0])
-                                    
-                                    # We need to check what the original DLC data was at this threshold
-                                    # by reloading just this window's data temporarily
-                                    original_dlc_data = load_data_global[:,
-                                        2 * track_list_global.index(track_name) * no_cameras_global + 2 * window.original_index:
-                                        2 * track_list_global.index(track_name) * no_cameras_global + 2 * window.original_index + 2]
-                                    original_dlc_nonzeros = set(original_dlc_data.nonzero()[0])
-                                    
-                                    # For each point in manual edits, determine if it's a manual modification
-                                    for frame_idx in manual_nonzeros:
-                                        manual_point = manual_track_data[frame_idx].toarray()[0]
-                                        if manual_point[0] != 0 or manual_point[1] != 0:  # Valid manual point
-                                            should_preserve = False
-                                            
-                                            # Case 1: Point exists in manual but not in original DLC = manually added
-                                            if frame_idx not in original_dlc_nonzeros:
-                                                should_preserve = True
-                                            else:
-                                                # Case 2: Point exists in both, check if coordinates are different = manually corrected
-                                                original_dlc_point = original_dlc_data[frame_idx].toarray()[0]
-                                                # Any difference means it was manually edited (even 1 pixel)
-                                                if (abs(manual_point[0] - original_dlc_point[0]) > 0.1 or 
-                                                    abs(manual_point[1] - original_dlc_point[1]) > 0.1):
-                                                    should_preserve = True
-                                            
-                                            # Case 3: Check for manual deletions (point was in original DLC but removed manually)
-                                            # This is harder to detect, but we can infer it if:
-                                            # - Point exists in original DLC (would be in new DLC too if threshold allows)
-                                            # - Point exists in new DLC (threshold allows it)  
-                                            # - But point doesn't exist in manual edits
-                                            # This case is handled by NOT restoring points that were manually deleted
-                                            
-                                            if should_preserve:
-                                                window.points[track_name][frame_idx] = manual_point
-                                    
-                                    # Handle manual deletions: check for points that exist in new DLC but were removed manually
-                                    for frame_idx in new_dlc_nonzeros:
-                                        if (frame_idx in original_dlc_nonzeros and  # Point was in original DLC
-                                            frame_idx not in manual_nonzeros):     # But was removed manually
-                                            # This point was manually deleted, so remove it from the new DLC data
-                                            window.points[track_name][frame_idx] = np.array([0., 0.])
-                        
-                        # Redraw the tracks with preserved manual edits
-                        window.clearBatch()
-                        window.draw_tracks()
-                        window.update_drawings()
-                
-                print(f"DLC data re-filtered with likelihood threshold: {dlc_likelihood_threshold}")
-                print("Manual edits have been preserved where possible.")
+
+                # Overlay before the windows read load_data_global, so they pick
+                # up model output and corrections together.
+                counts = overlay_dlc_corrections(pending, clicker_windows,
+                                                 no_cameras_global)
+
+                for window in clicker_windows:
+                    window.update_tracks()  # Create any track keys that are new
+                    window.load_points()    # Model output plus corrections
+                    window.clearBatch()
+                    window.draw_tracks()
+                    window.update_drawings()
+
+                restored = sum(a + d for a, d, _ in counts.values())
+                dropped = sum(s for _, _, s in counts.values())
+                print(f"DLC data re-filtered with likelihood threshold: "
+                      f"{dlc_likelihood_threshold}")
+                print(f"Reapplied {restored} manual correction(s)"
+                      + (f"; {dropped} no longer fit the data and were dropped"
+                         if dropped else ""))
                 
             except Exception as e:
                 QtWidgets.QMessageBox.warning(None,
@@ -704,6 +695,13 @@ class OptionsPopupWindow(QtWidgets.QDialog):
                 current_track_global = self.track_list[0]
                 self.tracks.setCurrentText(current_track_global)
             
+            # Corrections saved from an earlier session are only useful if they
+            # go back on top of the model output, so offer that before the
+            # windows read load_data_global.
+            clicker_windows = [w for w in pyglet.app.windows
+                               if isinstance(w, ClickerWindow)]
+            offer_manual_corrections(h5_file_paths, clicker_windows)
+
             # Clear existing track data and update all video windows with the new track data
             for window in pyglet.app.windows:
                 if isinstance(window, ClickerWindow):
@@ -712,7 +710,7 @@ class OptionsPopupWindow(QtWidgets.QDialog):
                     # Now update with new DLC tracks
                     window.update_tracks()  # Create track keys
                     window.load_points()    # Load actual data from load_data_global
-            
+
             QtWidgets.QMessageBox.information(None,
                 "Success",
                 f"Successfully loaded DeepLabCut data from {len(h5_file_paths)} file(s).\n"
@@ -723,6 +721,17 @@ class OptionsPopupWindow(QtWidgets.QDialog):
                 "Error",
                 f"Failed to load DeepLabCut data: {str(e)}"
             )
+
+    def save_manual_corrections(self):
+        """Write out just the hand-edited points (the work is done per camera window)."""
+        import pyglet
+
+        video_windows = [w for w in pyglet.app.windows if isinstance(w, ClickerWindow)]
+        if not video_windows:
+            QtWidgets.QMessageBox.warning(None, "Error",
+                "No video windows are currently open.")
+            return
+        video_windows[0].save_manual_corrections()
 
     def save_labeled_videos(self):
         """Generate labeled videos by overlaying xypts marker data on the loaded videos."""
@@ -889,6 +898,11 @@ outputDLC = False
 data_loaded_from_dlc = False  # Track if current data was loaded from DLC files
 dlc_scorer = []  # List of scorer names for each video/camera, empty if no DLC data loaded
 dlc_h5_file_paths = []  # Store H5 file paths for re-filtering when threshold changes
+# Pristine copy of the DLC data as it was last loaded. Kept so that a save can
+# tell the user's own edits apart from untouched model output; see
+# ClickerWindow.collect_manual_corrections.
+dlc_baseline = None
+dlc_individuals = []  # Individual names when multi-animal DLC data are loaded
 global_filename = ''
 rgb = True
 vw = 15
@@ -913,6 +927,233 @@ camera_filename = ''
 ZOOM_IN_FACTOR = 1.2
 ZOOM_OUT_FACTOR = 1 / ZOOM_IN_FACTOR
 
+# Suffix for the manual-corrections files written by save_manual_corrections.
+# utils/DLCbatch.py looks for the same suffix when it triangulates, so the two
+# must be changed together.
+MANUAL_CORRECTIONS_SUFFIX = '_manual.csv'
+
+
+def dlc_video_base(name):
+    """Strip DeepLabCut's model suffix from an H5 or video filename.
+
+    'cam1_trial3DLC_resnet50_projJun1shuffle1_500000_filtered.h5' -> 'cam1_trial3'
+
+    Manual corrections are named after the video rather than the network so they
+    keep applying after the videos are re-analysed with a refined model.
+    """
+    stem = os.path.splitext(os.path.basename(name))[0]
+    return re.split(r'DLC_|DeepCut_', stem)[0]
+
+
+def split_dlc_track_name(track):
+    """Split an Argus track name into (individual, bodypart).
+
+    Multi-animal tracks are stored as '<individual>_<bodypart>', and individual
+    names may themselves contain underscores, so match against the individuals
+    that were actually loaded rather than splitting on the first underscore.
+    Single-animal projects have no individual, giving ('', track).
+    """
+    for ind in sorted(dlc_individuals, key=len, reverse=True):
+        if track.startswith(ind + '_'):
+            return ind, track[len(ind) + 1:]
+    return '', track
+
+
+def join_dlc_track_name(individual, bodypart):
+    """The Argus track name for an (individual, bodypart) pair.
+
+    The inverse of split_dlc_track_name: single-animal projects record an empty
+    individual and are named by body part alone.
+    """
+    return f'{individual}_{bodypart}' if individual else bodypart
+
+
+def find_manual_corrections(h5_files):
+    """Saved corrections files covering these H5 files, as {camera index: path}.
+
+    Matched exactly the way utils/DLCbatch.py matches them, on the H5 name
+    beginning with the file's base and the longest base winning, so clicker and
+    the batch triangulation always agree about which file covers which camera.
+    """
+    found = {}
+    for c, h5_file in enumerate(h5_files):
+        stem = os.path.splitext(os.path.basename(h5_file))[0]
+        matches = []
+        for path in glob.glob(os.path.join(os.path.dirname(h5_file),
+                                           '*' + MANUAL_CORRECTIONS_SUFFIX)):
+            base = os.path.basename(path)[:-len(MANUAL_CORRECTIONS_SUFFIX)]
+            if base and stem.startswith(base):
+                matches.append((len(base), path))
+        if matches:
+            found[c] = max(matches)[1]
+    return found
+
+
+def read_manual_corrections(path):
+    """Read one corrections file into (records, image_height).
+
+    Records are (frame, track, x, y) with x and y None where the user had
+    deleted the model's point. Coordinates stay in DeepLabCut's top-left space
+    here; the caller flips them, since only it knows the frame height.
+    """
+    table = pandas.read_csv(path, comment='#')
+
+    required = {'frame', 'bodypart', 'x', 'y'}
+    missing = required - set(table.columns)
+    if missing:
+        raise ValueError(f"{os.path.basename(path)} is missing column(s): "
+                         f"{', '.join(sorted(missing))}")
+
+    image_height = None
+    with open(path) as handle:
+        for line in handle:
+            if not line.startswith('#'):
+                break
+            if line.startswith('# image_height:'):
+                try:
+                    image_height = int(line.split(':', 1)[1])
+                except ValueError:
+                    pass
+
+    records = []
+    for row in table.itertuples(index=False):
+        individual = getattr(row, 'individual', '')
+        if pandas.isna(individual):
+            individual = ''
+        track = join_dlc_track_name(str(individual), str(row.bodypart))
+        if pandas.isna(row.x) or pandas.isna(row.y):
+            records.append((int(row.frame), track, None, None))
+        else:
+            records.append((int(row.frame), track, float(row.x), float(row.y)))
+
+    return records, image_height
+
+
+def overlay_dlc_corrections(corrections, windows, ncams):
+    """Lay correction records over the DLC data that was just loaded.
+
+    corrections maps a 0-based camera index to (frame, track, x, y) records in
+    DeepLabCut pixel space, with x and y None for a point the user rejected -
+    the same shape ClickerWindow.collect_manual_corrections produces and
+    read_manual_corrections parses.
+
+    Only load_data_global is touched, deliberately not dlc_baseline: the
+    baseline has to stay as the model's own output, so that saving corrections
+    again re-derives these same rows along with whatever was changed since. Were
+    the corrections folded into the baseline too, they would look identical to
+    model output and the next save would drop them.
+
+    Returns {camera index: (applied, deleted, skipped)}.
+    """
+    global load_data_global
+
+    by_camera = {w.actual_camera_number: w for w in windows}
+    data = load_data_global.tolil()
+    nrows = data.shape[0]
+    counts = {}
+
+    for c in sorted(corrections):
+        window = by_camera.get(c + 1)
+        if window is None:
+            continue
+        height = window.frameFinder.oh
+        applied = deleted = skipped = 0
+        for frame, track, x, y in corrections[c]:
+            if track not in track_list_global or not (0 <= frame < nrows):
+                skipped += 1
+                continue
+            col = 2 * track_list_global.index(track) * ncams + 2 * c
+            if x is None:
+                data[frame, col] = 0
+                data[frame, col + 1] = 0
+                deleted += 1
+            else:
+                data[frame, col] = x
+                data[frame, col + 1] = height - y
+                applied += 1
+        counts[c] = (applied, deleted, skipped)
+
+    load_data_global = data.tocsc()
+    return counts
+
+
+def apply_manual_corrections(h5_files, windows):
+    """Lay previously saved hand corrections back over freshly loaded DLC data.
+
+    Returns a summary string, or None when there was nothing to apply.
+    """
+    found = find_manual_corrections(h5_files)
+    if not found:
+        return None
+
+    by_camera = {w.actual_camera_number: w for w in windows}
+    corrections = {}
+    notes = []
+
+    for c in sorted(found):
+        path = found[c]
+        window = by_camera.get(c + 1)
+        if window is None:
+            continue
+        records, stated_height = read_manual_corrections(path)
+        if stated_height is not None and stated_height != window.frameFinder.oh:
+            # Flipping y against the wrong height would move every corrected
+            # point, quietly, so refuse this file rather than corrupt it.
+            notes.append(f"{os.path.basename(path)}: skipped, saved against a "
+                         f"height of {stated_height} px but camera {c + 1} is "
+                         f"{window.frameFinder.oh} px")
+            continue
+        corrections[c] = records
+
+    counts = overlay_dlc_corrections(corrections, windows, len(h5_files))
+
+    for c in sorted(counts):
+        applied, deleted, skipped = counts[c]
+        detail = f"{applied} point(s)"
+        if deleted:
+            detail += f", {deleted} deletion(s)"
+        if skipped:
+            detail += f", {skipped} skipped as out of range"
+        notes.append(f"{os.path.basename(found[c])}: {detail}")
+
+    return "\n".join(notes)
+
+
+def offer_manual_corrections(h5_files, windows):
+    """Ask whether to reapply saved hand corrections, and do it if so.
+
+    Call between load_dlc and the windows reading load_data_global. Returns
+    whether anything was applied.
+    """
+    found = find_manual_corrections(h5_files)
+    if not found:
+        return False
+
+    names = "\n".join(os.path.basename(found[c]) for c in sorted(found))
+    reply = QtWidgets.QMessageBox.question(
+        None, "Load manual corrections?",
+        "Hand corrections saved earlier were found alongside the DeepLabCut "
+        "files:\n\n" + names + "\n\nLoad them on top of the DeepLabCut data?\n\n"
+        "Choosing No loads the model's output alone. Either way the files are "
+        "left on disk.",
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+        QtWidgets.QMessageBox.Yes
+    )
+    if reply != QtWidgets.QMessageBox.Yes:
+        return False
+
+    try:
+        summary = apply_manual_corrections(h5_files, windows)
+    except Exception as e:
+        QtWidgets.QMessageBox.warning(None, "Error",
+            f"Could not load manual corrections:\n{e}\n\n"
+            "The DeepLabCut data is loaded without them.")
+        return False
+
+    if summary:
+        print("Loaded manual corrections:\n" + summary)
+    return True
+
 
 # called once to load the CSV into a numpy array a populate the track list, expects a header
 def load_csv(csv):
@@ -922,6 +1163,7 @@ def load_csv(csv):
     global current_track_global
     global data_loaded_from_dlc
     global dlc_scorer
+    global dlc_baseline
 
     # sys.stdout.flush()
 
@@ -949,6 +1191,7 @@ def load_csv(csv):
     # Set flag to indicate data was NOT loaded from DLC and clear scorer list
     data_loaded_from_dlc = False
     dlc_scorer = []
+    dlc_baseline = None
 
 def load_dlc(h5_files, like=0.9, flipy=True, splitind = False):
     """
@@ -964,6 +1207,8 @@ def load_dlc(h5_files, like=0.9, flipy=True, splitind = False):
     global data_loaded_from_dlc
     global dlc_scorer
     global dlc_h5_file_paths
+    global dlc_baseline
+    global dlc_individuals
 
     # load dlc file for each camera
     # number of cameras is determined by how many windows are open
@@ -1204,6 +1449,13 @@ def load_dlc(h5_files, like=0.9, flipy=True, splitind = False):
     data_loaded_from_dlc = True
     dlc_h5_file_paths = h5_files.copy()  # Store the file paths for re-filtering
 
+    # Remember what the model said, before the user touches anything. Saving
+    # manual corrections diffs against this, so it is refreshed on every load -
+    # including a reload triggered by a likelihood-threshold change, where the
+    # caller re-applies the user's edits on top of the new baseline.
+    dlc_baseline = load_data_global.copy()
+    dlc_individuals = list(individuals) if madlc else []
+
 def reload_dlc_data():
     """Re-load DLC data from disk with the current likelihood threshold.
 
@@ -1234,6 +1486,7 @@ def load_tsv(tsv):
     global data_loaded_from_dlc
     global dlc_scorer
     global dlc_h5_file_paths
+    global dlc_baseline
 
     try:
         # load the file, expects a header
@@ -1257,6 +1510,7 @@ def load_tsv(tsv):
         data_loaded_from_dlc = False
         dlc_scorer = []  # Clear scorer list since this is not DLC data
         dlc_h5_file_paths = []  # Clear H5 file paths since this is not DLC data
+        dlc_baseline = None  # Nothing to diff manual corrections against
     except:
         QtWidgets.QMessageBox.warning(None,
             "Error",
@@ -3354,7 +3608,8 @@ class ClickerWindow(pyglet.window.Window):
                 "init_track": track_list_global[0],
                 "data_loaded_from_dlc": data_loaded_from_dlc,
                 "dlc_scorer": dlc_scorer,
-                "dlc_h5_file_paths": dlc_h5_file_paths
+                "dlc_h5_file_paths": dlc_h5_file_paths,
+                "dlc_likelihood": dlc_likelihood_threshold
             }
 
             ClickerProject.create(proj_path=filename,
@@ -3500,7 +3755,8 @@ class ClickerWindow(pyglet.window.Window):
                 "init_track": track_list_global[0],
                 "data_loaded_from_dlc": data_loaded_from_dlc,
                 "dlc_scorer": dlc_scorer,
-                "dlc_h5_file_paths": dlc_h5_file_paths
+                "dlc_h5_file_paths": dlc_h5_file_paths,
+                "dlc_likelihood": dlc_likelihood_threshold
             }
 
             ClickerProject.create(proj_path=filename,
@@ -3686,6 +3942,164 @@ class ClickerWindow(pyglet.window.Window):
             print(f"Error extracting camera data for camera {window.actual_camera_number}: {e}")
             return None
     
+    def collect_manual_corrections(self):
+        """Rows of this camera where the points differ from the DLC data as loaded.
+
+        Returns a list of (frame, individual, bodypart, x, y) records in
+        DeepLabCut pixel space (origin top-left), where frame is this camera's
+        own 0-based video frame. x and y are None where the user deleted a point
+        the model had produced, which records "the model is wrong here" rather
+        than simply saying nothing.
+
+        Frame offsets are deliberately not applied. The file describes one video
+        exactly as that video's H5 does, so it stays correct no matter how the
+        cameras are aligned with each other afterwards.
+        """
+        if dlc_baseline is None or not data_loaded_from_dlc:
+            return []
+
+        height = self.frameFinder.oh
+        records = []
+
+        for track in track_list_global:
+            if track not in self.points:
+                continue
+
+            current = self.points[track].toarray()
+            track_idx = track_list_global.index(track)
+            c0 = 2 * track_idx * no_cameras_global + 2 * self.original_index
+            if c0 + 2 <= dlc_baseline.shape[1]:
+                baseline = dlc_baseline[:, c0:c0 + 2].toarray()
+            else:
+                # A track added after the DLC load has no model output at all,
+                # so every point in it is the user's.
+                baseline = np.zeros((0, 2))
+
+            # Pad the shorter of the two so rows line up; a missing row is
+            # simply "no point", which is how [0, 0] already reads.
+            n = max(current.shape[0], baseline.shape[0])
+            current = np.vstack([current, np.zeros((n - current.shape[0], 2))])
+            baseline = np.vstack([baseline, np.zeros((n - baseline.shape[0], 2))])
+
+            has_current = np.any(current != 0, axis=1)
+            has_baseline = np.any(baseline != 0, axis=1)
+            # 0.1 px, the same tolerance the likelihood-threshold reload uses to
+            # decide whether a point was hand-edited.
+            unmoved = np.all(np.abs(current - baseline) <= 0.1, axis=1)
+            changed = (has_current | has_baseline) & ~(has_current & has_baseline & unmoved)
+
+            individual, bodypart = split_dlc_track_name(track)
+            for k in np.nonzero(changed)[0]:
+                if has_current[k]:
+                    # Flip y back to DLC's top-left origin
+                    records.append((int(k), individual, bodypart,
+                                    float(current[k, 0]), height - float(current[k, 1])))
+                else:
+                    records.append((int(k), individual, bodypart, None, None))
+
+        records.sort(key=lambda r: (r[0], r[1], r[2]))
+        return records
+
+    def save_manual_corrections(self):
+        """Write only the hand-edited points, one file per camera.
+
+        The DLC output itself is not written. That keeps the corrections usable
+        after the videos are re-analysed with a better model: utils/DLCbatch.py
+        reads these files and substitutes them for the model's output at exactly
+        the frames and cameras they cover, leaving everything else to DLC.
+        """
+        if not data_loaded_from_dlc or dlc_baseline is None:
+            QtWidgets.QMessageBox.warning(None, "No DeepLabCut data",
+                "Manual corrections can only be saved after loading DeepLabCut "
+                "data, since there is nothing to compare your edits against.")
+            return
+
+        video_windows = [w for w in pyglet.app.windows if isinstance(w, ClickerWindow)]
+        video_windows.sort(key=lambda w: w.actual_camera_number)
+
+        # Gather everything first so nothing is written if there is nothing to write
+        pending = []
+        total = 0
+        for window in video_windows:
+            h5_index = window.actual_camera_number - 1
+            if not (0 <= h5_index < len(dlc_h5_file_paths)):
+                print(f"No H5 path recorded for camera {window.actual_camera_number}, skipping")
+                continue
+
+            records = window.collect_manual_corrections()
+            if not records:
+                continue
+
+            h5_path = dlc_h5_file_paths[h5_index]
+            out_path = os.path.join(os.path.dirname(h5_path),
+                                    dlc_video_base(h5_path) + MANUAL_CORRECTIONS_SUFFIX)
+            # Two cameras landing on one filename would silently lose a camera's
+            # corrections, so refuse rather than write over the first one.
+            clash = next((w for w, _, p, _ in pending if p == out_path), None)
+            if clash is not None:
+                QtWidgets.QMessageBox.warning(None, "Error",
+                    f"Cameras {clash.actual_camera_number} and "
+                    f"{window.actual_camera_number} would both write to "
+                    f"{os.path.basename(out_path)}. Their DeepLabCut files need "
+                    f"distinct video names before corrections can be saved.")
+                return
+            pending.append((window, h5_path, out_path, records))
+            total += len(records)
+
+        if not pending:
+            QtWidgets.QMessageBox.information(None, "Nothing to save",
+                "No points differ from the DeepLabCut data that was loaded, so "
+                "there are no manual corrections to save.")
+            return
+
+        existing = [os.path.basename(p) for _, _, p, _ in pending if os.path.exists(p)]
+        if existing:
+            reply = QtWidgets.QMessageBox.question(
+                None, "Overwrite Files?",
+                "The following manual-correction files already exist and will be "
+                "replaced:\n\n" + "\n".join(existing) + "\n\nDo you want to continue?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No
+            )
+            if reply != QtWidgets.QMessageBox.Yes:
+                return
+
+        written = []
+        try:
+            for window, h5_path, out_path, records in pending:
+                cam = window.actual_camera_number
+                scorer = dlc_scorer[cam - 1] if len(dlc_scorer) >= cam else ''
+                video_name = os.path.basename(window.movie) if window.movie else ''
+                table = pandas.DataFrame(records,
+                                         columns=['frame', 'individual', 'bodypart', 'x', 'y'])
+                with open(out_path, 'w', newline='') as f:
+                    f.write("# Argus Clicker manual corrections\n")
+                    f.write(f"# video: {video_name}\n")
+                    f.write(f"# camera: {cam}\n")
+                    f.write(f"# source_h5: {os.path.basename(h5_path)}\n")
+                    f.write(f"# scorer: {scorer}\n")
+                    f.write(f"# image_height: {window.frameFinder.oh}\n")
+                    f.write(f"# saved: {time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+                    f.write("# Coordinates are DeepLabCut pixel space (origin top-left) and\n")
+                    f.write("# frame is this video's own 0-based frame, so no frame offset is\n")
+                    f.write("# baked in. Blank x and y mean the DeepLabCut point at that frame\n")
+                    f.write("# is wrong and should be discarded.\n")
+                    table.to_csv(f, index=False, na_rep='')
+                written.append(f"{os.path.basename(out_path)}  ({len(records)} points)")
+                print(f"Saved {len(records)} manual corrections for camera {cam}: {out_path}")
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(None, "Error",
+                f"Failed to save manual corrections: {str(e)}")
+            return
+
+        QtWidgets.QMessageBox.information(None, "Saved",
+            f"Saved {total} manual correction(s) across {len(written)} camera(s):\n\n"
+            + "\n".join(written)
+            + f"\n\nWritten next to the DeepLabCut H5 files. DLCbatch.py picks "
+              f"these up automatically and uses them in place of the model's "
+              f"output at these frames, including after you re-analyse the "
+              f"videos with a new model.")
+
     def save_dlc_label_mode(self):
         """Save data in DLC labeling mode - saves back to the original CollectedData file"""
         global dlc_folder_handler, dlc_video_height
@@ -4019,6 +4433,7 @@ class ClickerWindow(pyglet.window.Window):
         ---------------
         S               - Save points (format depends on output settings)
         Ctrl+S          - Save As (opens file dialog)
+        Ctrl+M          - Save only points hand-edited since the DLC data loaded
         L               - Load points from CSV/TSV file
         
         IMAGE CAPTURE:
@@ -4265,6 +4680,11 @@ class ClickerWindow(pyglet.window.Window):
                 self.save_sparse(saveas)
             else:
                 self.save_non_sparse(saveas)
+            self.toggleBusy()
+        # save only the points hand-edited since the DLC data were loaded
+        elif symbol == key.M and modifiers & key.MOD_CTRL:
+            self.toggleBusy()
+            self.save_manual_corrections()
             self.toggleBusy()
         elif symbol == key.X:
             self.toggleBusy()
@@ -4743,6 +5163,8 @@ def load_from_config(path):
     global movies_global
     global DLTCoefficients
     global dlt_filename
+    global dlc_likelihood_threshold
+    global current_track_global
 
     try:
         with open(path, 'r', encoding='utf-8') as f:
@@ -4761,7 +5183,21 @@ def load_from_config(path):
     try:
         project_videos = project[0]
         project_points = project[1]
-        if not check_if_file(project_points["points"]): 
+        points_path = project_points["points"]
+
+        # A config carries its point data either as an xypts file or as the
+        # DeepLabCut H5 files the points came from. The H5 route is taken only
+        # when there is no points file, so reopening a saved session still
+        # restores the points that session held, hand corrections included.
+        project_settings = project[7]["settings"] or {}
+        config_h5_files = project_settings.get("dlc_h5_file_paths") or []
+        load_points_from_dlc = points_path is None and bool(config_h5_files)
+
+        if load_points_from_dlc:
+            for h5_path in config_h5_files:
+                if not check_if_file(h5_path):
+                    return
+        elif not check_if_file(points_path):
             return
 
         project_resultion = project[2]
@@ -4802,7 +5238,9 @@ def load_from_config(path):
                 frame_offset = loaded_offsets[frame_idx][camera_index]
                 # Skip NaN values
                 if not np.isnan(frame_offset) and frame_offset != 0:
-                    offset = frame_offset
+                    # The CSV parses as floats, but offsets index into frame
+                    # arrays, and sparse matrices reject inexact indices.
+                    offset = int(frame_offset)
                     break  # Use the first non-zero value found
             useable_offsets.append(offset)
             print(f"Camera {camera_index + 1} offset loaded as: {offset}")
@@ -4863,11 +5301,49 @@ def load_from_config(path):
                 print("Please check your OpenGL drivers and system compatibility.")
             return
 
-    load_csv(project_points["points"])
-    
     settings = project[7]["settings"]
-    load_settings(settings)
-    
+
+    if load_points_from_dlc:
+        # Settings first, then the load: track names and scorers belong to the
+        # H5 files, so whatever load_dlc reads out of them has to win over
+        # whatever the config happened to record.
+        load_settings(settings)
+
+        # Go through load_dlc so this is indistinguishable from clicking "Load
+        # DeepLabCut data": it records the model's output as the baseline, which
+        # is what saving manual corrections on their own diffs against. Loading
+        # the same points from an xypts file leaves no baseline, and the
+        # corrections-only save has nothing to compare and writes nothing.
+        if settings.get("dlc_likelihood") is not None:
+            dlc_likelihood_threshold = float(settings["dlc_likelihood"])
+        try:
+            load_dlc(config_h5_files, like=dlc_likelihood_threshold)
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(None,
+                "Error",
+                f"Could not load DeepLabCut data:\n{e}"
+            )
+            return
+
+        # Hand corrections from an earlier pass at this trial live next to the
+        # H5 files. update_after reads load_data_global after this returns, so
+        # laying them over it here is enough for the windows to show them.
+        offer_manual_corrections(config_h5_files,
+                                 [w for w in windows if type(w) != GhostWindow])
+    else:
+        # An xypts file names its own tracks, so the config's settings are the
+        # only record of what the session looked like and go on top.
+        load_csv(points_path)
+        load_settings(settings)
+
+    # A config need not name a track that exists in the H5 files, and with the
+    # DLC route it need not name one at all.
+    if current_track_global not in track_list_global:
+        current_track_global = track_list_global[0]
+    init_track = settings.get("init_track")
+    if init_track not in track_list_global:
+        init_track = track_list_global[0]
+
     if sys.platform == 'win32':
         pyglet.clock.schedule_once(check_to_close, .5)
 
@@ -4889,7 +5365,7 @@ def load_from_config(path):
 
         # Safely change track and update all windows
         if indexable_windows and indexable_windows[0].safe_switch_to():
-            indexable_windows[0].change_track(settings["init_track"])
+            indexable_windows[0].change_track(init_track)
             indexable_windows[0].update_all_windows()
 
         for window in indexable_windows:
