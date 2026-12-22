@@ -1,3 +1,8 @@
+---
+layout: default
+title: DeepLabCut
+---
+
 # Working with DeepLabCut
 Argus GUI can be integrated with [DeepLabCut](https://github.com/DeepLabCut/DeepLabCut), a popular tool for animal pose estimation, to enhance your 3D tracking capabilities. This section provides guidance on how to set up and use Argus with DeepLabCut.
 
@@ -24,6 +29,16 @@ Even for single-camera setups, DeepLabCut may not produce perfect tracking data.
 5. When you are done, type `O` again to open the options window. You can either save it as a dense or spare Argus file, or select the `DeepLabCut .h5` option to save the data back to a DeepLabCut .h5 file. If you use this option, the likelihood values for any points you edited will be set to 1.0.
 6. Note that to use this edited file in DeepLabCut functions (like `create_labeled_video`), you will need to rename the file to match the original DeepLabCut file name, so make a copy of the original file and put in a new folder before renaming the edited file.
 
+#### Saving only your manual corrections
+
+Saving in any of the formats above writes out the whole track: your corrections and the model's output together, frozen into one file. That is a problem if you expect to refine the model and re-analyze the videos later, because the new run produces better DLC data everywhere except the frames you already fixed by hand — and those hand-fixed points are the ones you were most sure about.
+
+The `Save manual corrections only` button in the options window (or `Ctrl+M`) writes just the points that differ from the DeepLabCut data you loaded: points you moved, points you added, and points you deleted. Nothing the model got right is copied. One file is written per camera, named after the video rather than the network — `cam1_trial3DLC_resnet50_projJun1shuffle1_500000_filtered.h5` produces `cam1_trial3_manual.csv` — and placed next to the .h5 files it came from.
+
+`utils/DLCbatch.py` finds those files on its own and substitutes them for the model's output at exactly the frames and cameras they cover. Because the filename keys off the video and not the network, the same corrections keep applying after you retrain and re-analyze under a new model name. A deleted point is recorded as a blank x and y, meaning "the model is wrong here, discard it," so a bad point stays gone rather than reappearing from the new run. Pass `--no-manual-corrections` to ignore the files and triangulate the raw DLC output instead.
+
+Coordinates in these files are in DeepLabCut's own pixel space (origin at top left) and frames are each video's own 0-based frame numbers, with no offset applied, so a corrections file stays valid however the cameras are aligned with each other afterwards.
+
 ### 2. Using Argus Clicker to export DeepLabCut data for training
 If you have previously used Argus Clicker (or DLTdv) to manually track points in a video, and you want to use that data to train a DeepLabCut model, you can export the data in the correct format.
 A function to do that is available in [DLCconverterDLT](https://github.com/backyardbiomech/DLCconverterDLT), and will be included in a future version of Argus.
@@ -33,7 +48,7 @@ If you have a DeepLabCut model trained for 3D tracking, you can use Argus **Wand
 1. Train your DeepLabCut model to track each video. Ignore DeepLabCut's 3D tracking capabilities, as Argus will handle that. This might be one model per camera, or if all cameras have similar enough views you might make a single model for all cameras.
 2. Track your animals in each camera using DeepLabCut. This should produce a .h5 file with the tracking data for each camera.
 3. You can train a separate model to track a wand with DeepLabCut. However, since only about 60 wand points are needed, it may be faster for single set-ups to manually track the wand using Argus **Clicker**. If you used DeepLabCut to track the wand, open all of the wand videos in Argus **Clicker** with the appropriate offsets. Once the video windows are open, type `O` for the options window and click the `Load DeepLabCut data` button to import the DeepLabCut tracking data. You will be asked for one tracking file per video, so make sure you open them in the same order as you loaded the videos. Clean up the wand tracks and save the data as an Argus file.
-4. Re-open the videos and manually digitize some unpaired points and reference points if needed (see the [Wand module documentation](user-guide.md#wand) for details).
+4. Re-open the videos and manually digitize some unpaired points and reference points if needed (see the [Wand module documentation](user-guide.html#wand) for details).
 5. Open the **Wand** module and load the wand tracking data (paired points), unpaired points, and reference points, and camera profiles. Run wand, remove outliers if needed, and save the results.
 6. Open the **Clicker** module and load the animal tracking videos with appropriate offsets.
 7. Once the video windows are open, type `O` for the options window and click the `Load DeepLabCut data` button to import the DeepLabCut tracking data for each camera. You will be asked for one tracking file per video, so make sure you open them in the same order as you loaded the videos.
@@ -100,7 +115,7 @@ DLC labeling mode includes special keyboard shortcuts for efficient navigation:
 - **V**: Toggle viewfinder (zoomed region)
 - **+/-**: Zoom in/out at mouse position
 
-- These and other clicker keyboard shortcuts are the same as in normal [**Clicker** function](user-guide.md#clicker).
+- These and other clicker keyboard shortcuts are the same as in normal [**Clicker** function](user-guide.html#clicker).
 
 
 #### Editing Labels

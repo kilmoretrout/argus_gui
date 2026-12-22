@@ -1,6 +1,11 @@
+---
+layout: default
+title: Troubleshooting
+---
+
 # Troubleshooting Guide
 
-This guide helps you solve common issues when using Argus GUI. If you can't find a solution here, please check our [FAQ](docs/faq.md) or contact support.
+This guide helps you solve common issues when using Argus GUI. If you can't find a solution here, please contact support.
 
 ## Installation Issues
 
@@ -152,7 +157,8 @@ argus_env\Scripts\Activate.ps1
 **Solutions**:
 1. **Check input data**:
    - paired points `-xypts.csv` should have 4 columns per camera (2 per track)
-   - unpaired points and reference points `-xypts.csv` files should have 2 columns per camera (a single track)
+   - unpaired points `-xypts.csv` files should have a multiple of 2 columns per camera: 2*(number of cameras) columns per track, for one or more tracks
+   - reference points `-xypts.csv` files should have 2*(number of cameras) columns per track, for one or more tracks: `Axis points` and `Plane` types accept a single track (one point per row) or multiple tracks (one reference point per track, marked in a common frame); `Gravity` must be a single track
 
 **Problem**: Many error messages or high reprojection errors or wandscore
 
@@ -219,5 +225,5 @@ Check log files in project directory for detailed error information.
 ### Community Resources
 
 - **GitHub Discussions**: [Community forum](https://github.com/backyardbiomech/argus_gui/discussions)
-- **Documentation**: [Full documentation](index.md)
+- **Documentation**: [Full documentation](index.html)
 - **Examples**: Check the test files and example projects

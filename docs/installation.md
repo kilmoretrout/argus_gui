@@ -1,10 +1,16 @@
+---
+layout: default
+title: Installation
+---
+
 # Installation Guide
 
 This guide will help you install Argus GUI on your system. We provide multiple installation methods to suit different user preferences and environments.
 
 ## Installing Python (First Time Users)
-<details>
+<details markdown="1">
 <summary>👈 Click here if you need to install Python</summary>
+
 If you don't have Python installed or are unsure, you can use any instructions for installing Python on your system. The steps below are one of the simplest options for beginners.
 
 ### For Mac Users
@@ -130,7 +136,7 @@ argus-gui
 
 ## Option 2: Install with Conda
 
-<details>
+<details markdown="1">
 <summary> 👈 click here if you prefer using conda for package management:</summary>
 
 ### Step 1: Download Environment File
@@ -161,6 +167,7 @@ If you don't have conda installed, download and install [Miniconda](https://www.
 conda activate argus
 argus-gui
 ```
+
 </details>
 
 ### Daily Usage with Conda
@@ -181,16 +188,18 @@ If you encounter an error related to `cv2` or `opencv`, or if omnidirectional ca
 **With pip:**
 ```bash
 pip uninstall opencv-python
-pip install opencv-contrib-python
+pip install "opencv-contrib-python<5"
 ```
 
 **With uv:**
 ```bash
 uv pip uninstall opencv-python
-uv pip install opencv-contrib-python
+uv pip install "opencv-contrib-python<5"
 ```
 
 **Note:** The `opencv-contrib-python` package includes additional modules (like `omnidir`) needed for omnidirectional camera calibration.
+
+**Note:** Argus requires OpenCV 4.x. OpenCV 5.0 changes behavior that wand calibration depends on, and with it installed sparse bundle adjustment fails with `initial motstr-SBA error -nan(ind)` and `SbaError: sparseBundleAdjust() C call returned error -1`. If you already have 5.x, downgrade with `pip install --force-reinstall --no-deps "opencv-contrib-python<5"`.
 
 #### FFmpeg Error (Windows)
 If you encounter an error related to `ffmpeg` or `ffplay`, or an error reporting something like a file cannot be found:
@@ -275,4 +284,4 @@ You can also delete the `argus_env` folder if you no longer need it.
 
 ## Next Steps
 
-Once installed, proceed to the [Quick Start Guide](docs/quick-start.md) to begin using Argus GUI.
+Once installed, proceed to the [Quick Start Guide](quick-start.html) to begin using Argus GUI.
